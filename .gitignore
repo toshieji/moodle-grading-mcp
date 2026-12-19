@@ -2,14 +2,28 @@
 .env
 .env.*
 !.env.example
+.mcp.json
 client_secret.json
 token.json
+*.token
+*.secret
+*.key
 
 # logs (incl. audit.log / grade.log)
 *.log
+logs/
+audit/
 
 # environment
 .venv/
+.venv*/
 __pycache__/
 *.pyc
 .DS_Store
+
+# HTTP コネクタの秘密（run_http.sh が読む）
+.bearer_token
+.oauth_password
+.oauth_store.json
+*.bak.*
+.oauth_store.json.tmp
