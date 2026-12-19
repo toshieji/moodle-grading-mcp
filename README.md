@@ -12,7 +12,7 @@ An MCP server (stdio) that exposes **Moodle Web Services** as grading I/O tools.
 ## Tools (9)
 | Tool | Purpose |
 |---|---|
-| `verify` | Connection check (site, available functions, allow_write, allowlist) |
+| `verify` | Connection check (site, token user id — never the name or email, available functions, allow_write, allowlist) |
 | `find_courses` | List visible courses (`name_like` AND-substring filter) |
 | `course_contents` | Sections & module list of a course |
 | `list_assignments` | Assignments in a course (id = assignment instance id) |
@@ -92,7 +92,7 @@ MIT License (see `LICENSE`).
 ## ツール（9）
 | ツール | 用途 |
 |---|---|
-| `verify` | 接続確認（サイト・利用可能関数・書込設定） |
+| `verify` | 接続確認（サイト・トークンの利用者番号〔氏名・メールは返さない〕・利用可能関数・書込設定） |
 | `find_courses` | 閲覧可能コース一覧（`name_like` 全語AND部分一致フィルタ） |
 | `course_contents` | コースのセクション・教材一覧 |
 | `list_assignments` | コース内の課題（id=assignment instance id） |

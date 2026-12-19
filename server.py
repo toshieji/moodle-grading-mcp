@@ -214,12 +214,15 @@ def _call(fn: str, params: dict[str, Any]) -> Any:
 
 @mcp.tool()
 async def verify(ctx: Context = None) -> dict:
-    """接続確認。サイト名・ユーザ名・利用可能関数数・書込設定を返す。"""
+    """接続確認。サイト名・利用者の番号(userid)・利用可能関数数・書込設定を返す。
+
+    氏名・ログイン名・メールは返さない（AI に利用者の個人情報を渡さないため）。
+    どの利用者のトークンかは userid で確かめる。"""
     si = _call("core_webservice_get_site_info", {})
     await _safe_log(ctx, "info", f"verify ok: site={si.get('sitename')} write={ALLOW_WRITE}")
     return {
         "site": si.get("sitename"),
-        "user": si.get("fullname"),
+        "userid": si.get("userid"),
         "functions": len(si.get("functions", [])),
         "allow_write": ALLOW_WRITE,
         "write_courses": sorted(WRITE_COURSES),
