@@ -3,17 +3,20 @@
 
 位置づけ
   - MCP サーバ（server.py）は変更しない。このファイルは Moodle にも AI にも接続しない。
+    GA4 に接続するのは fetch-key だけ（読み取り専用）。check1 / check2 はどこにも接続しない。
   - 「数えれば決まること」だけをコードで決める。文章の中身の評価は AI と講師が行う。
   - 出力は JSON と Markdown。採点プロンプトはこの結果を「事実」として受け取る。
 
 サブコマンド
-  key-template  正解データ(JSON)のひな形を出力する。既存の GA4 ツールでこの形に値を入れる。
+  fetch-key     GA4 Data API から値を取り、正解データ(JSON)を作る（このコマンドだけ GA4 に接続する）。
+  key-template  正解データ(JSON)の空のひな形を出力する（手で値を入れる場合）。
   check1        事前課題①「10分アクション」の形式チェック（記入項目数・文字数）。
   check2        事前課題②「アクセス解析＆生成AI活用レポート」の数値照合と形式チェック。
 
 使い方（例）
-  python report_check.py key-template --main 2026-11-01 2026-11-30 \
-      --compare1 2026-10-01 2026-10-31 --compare2 2025-11-01 2025-11-30 > key.json
+  export GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
+  python report_check.py fetch-key --property 334567257 --main 2026-11-01 2026-11-30 \
+      --compare1 2026-10-01 2026-10-31 --compare2 2025-11-01 2025-11-30 --out key.json
   python report_check.py check1 提出ファイル①.xlsx --md
   python report_check.py check2 提出ファイル②.xlsx --key key.json --md
   python report_check.py check2 提出/*.xlsx --key key.json --out checks/   # まとめて実行
@@ -86,7 +89,7 @@ BLOCKS = [
     {"id": "table1", "marker": "【表1】", "label": "表1 ユーザー獲得", "dimension": "firstUserDefaultChannelGroup"},
     {"id": "table2", "marker": "【表2】", "label": "表2 トラフィック獲得", "dimension": "sessionDefaultChannelGroup"},
     {"id": "table3", "marker": "【表3】", "label": "表3 ページとスクリーン", "dimension": "unifiedPagePathScreen"},
-    {"id": "table4", "marker": "【表4】", "label": "表4 ランディングページ", "dimension": "landingPage"},
+    {"id": "table4", "marker": "【表4】", "label": "表4 ランディングページ", "dimension": "landingPagePlusQueryString"},
     {"id": "table5", "marker": "【表5】", "label": "表5 デバイスカテゴリ", "dimension": "deviceCategory"},
 ]
 # 全体サマリーの行ラベル → 正解データでの期間名
@@ -604,6 +607,136 @@ def key_template(main, compare1, compare2, property_name="") -> dict:
 
 
 # =====================================================================
+# 6b. GA4 Data API から正解データを作る（fetch-key）
+#     流れ： ①何を取るかを決める（REPORTS） → ②API を呼ぶ（run_report）
+#            → ③ひな形の列に合わせて計算する（to_key_values） → ④JSON にまとめる（fetch_key）
+#     ②だけが GA4 に接続する。①③④は接続なしでテストできる。
+# =====================================================================
+# ブロックごとに API へ頼む指標と、並べ替えに使う指標、取る行数。
+# 「平均エンゲージメント時間」は API に同じ指標が無いので、合計時間を人数・セッション数で割って作る。
+REPORTS = {
+    "summary": {"metrics": ["totalUsers", "newUsers", "activeUsers", "userEngagementDuration", "eventCount", "keyEvents"]},
+    "table1": {"metrics": ["totalUsers", "newUsers", "activeUsers", "userEngagementDuration", "eventCount", "keyEvents"],
+               "order": "totalUsers", "limit": 10},
+    "table2": {"metrics": ["sessions", "engagementRate", "userEngagementDuration", "eventCount", "keyEvents", "sessionKeyEventRate"],
+               "order": "sessions", "limit": 10},
+    "table3": {"metrics": ["screenPageViews", "activeUsers", "screenPageViewsPerUser", "userEngagementDuration", "eventCount", "keyEvents"],
+               "order": "screenPageViews", "limit": 10},
+    "table4": {"metrics": ["sessions", "activeUsers", "newUsers", "userEngagementDuration", "keyEvents", "sessionKeyEventRate"],
+               "order": "sessions", "limit": 10},
+    "table5": {"metrics": ["activeUsers", "sessions", "engagementRate", "userEngagementDuration", "keyEvents", "sessionKeyEventRate"],
+               "order": "activeUsers", "limit": 5},
+}
+DIMENSION_OF = {b["id"]: b["dimension"] for b in BLOCKS}
+
+
+def to_key_values(block_id: str, api: dict, returning=None) -> dict:
+    """API の1行（指標名→数値）を、ひな形の列（BLOCK_METRICS）に合わせた値にする。"""
+    out = {}
+    for metric in BLOCK_METRICS[block_id]:
+        if metric == "avgEngagementTimePerActiveUser":
+            users = api.get("activeUsers")
+            out[metric] = round(api["userEngagementDuration"] / users, 1) if users else None
+        elif metric == "avgEngagementTimePerSession":
+            sessions = api.get("sessions")
+            out[metric] = round(api["userEngagementDuration"] / sessions, 1) if sessions else None
+        elif metric == "returningUsers":
+            out[metric] = returning          # 取り方が未検証なので、指定が無ければ null（講師確認）
+        elif KIND_OF[metric] == "count":
+            out[metric] = int(round(api[metric]))
+        else:
+            out[metric] = api[metric]         # 率は 0.456 の形、ビュー数/人 は小数のまま
+    return out
+
+
+def fetch_key(run_report, periods: dict, property_name: str = "", with_returning: bool = False) -> dict:
+    """正解データを組み立てる。
+
+    run_report(dimensions, metrics, start, end, order=None, limit=None) は
+    [{"names": [ディメンションの値...], 指標名: 数値, ...}, ...] を返す関数。
+    本番は make_ga4_runner() が作る。テストでは架空の値を返す関数を渡す。
+    """
+    def returning_users(start, end, dimension=None):
+        """リピーター数：「新規/リピーター」区分が returning の総ユーザー数（画面の値との一致は未検証）。"""
+        if not with_returning:
+            return {}
+        dims = ([dimension] if dimension else []) + ["newVsReturning"]
+        rows = run_report(dims, ["totalUsers"], start, end, limit=1000)
+        return {(r["names"][0] if dimension else ""): int(round(r["totalUsers"]))
+                for r in rows if r["names"][-1] == "returning"}
+
+    def total_row(block_id, start, end):
+        """合計行。ディメンション無しで取り直す（行の足し上げだと同じ人を重ねて数えるため）。"""
+        rows = run_report([], REPORTS[block_id]["metrics"], start, end)
+        if not rows:
+            return {m: None for m in BLOCK_METRICS[block_id]}
+        ret = returning_users(start, end).get("") if "returningUsers" in BLOCK_METRICS[block_id] else None
+        return to_key_values(block_id, rows[0], ret)
+
+    key = {
+        "_readme": [
+            "report_check.py fetch-key が GA4 Data API から作った正解データ。",
+            "平均エンゲージメント時間は userEngagementDuration を人数・セッション数で割った値（秒）。",
+            "null の値は照合せず、講師確認に回る。",
+        ],
+        "property": property_name,
+        "periods": {k: list(v) for k, v in periods.items()},
+        "summary": {name: total_row("summary", *periods[name]) for name in ("main", "compare1", "compare2")},
+    }
+    start, end = periods["main"]              # 表1〜5 は計測期間の値
+    for block in BLOCKS[1:]:
+        bid, dim, spec = block["id"], block["dimension"], REPORTS[block["id"]]
+        rows = run_report([dim], spec["metrics"], start, end, order=spec["order"], limit=spec["limit"])
+        ret = returning_users(start, end, dim) if "returningUsers" in BLOCK_METRICS[bid] else {}
+        key[bid] = {
+            "_dimension": dim,
+            "total": total_row(bid, start, end),
+            "rows": [dict(name=r["names"][0], **to_key_values(bid, r, ret.get(r["names"][0]) if with_returning else None))
+                     for r in rows],
+        }
+    return key
+
+
+def make_ga4_runner(property_id: str):
+    """GA4 Data API を呼ぶ run_report 関数を作る。
+
+    認証はサービスアカウント。環境変数 GOOGLE_APPLICATION_CREDENTIALS に鍵(JSON)の場所を入れておく。
+    サービスアカウントには GA4 プロパティの「閲覧者」権限が要る。
+    """
+    try:
+        from google.analytics.data_v1beta import BetaAnalyticsDataClient
+    except ImportError:
+        raise SystemExit("google-analytics-data が入っていない。pip install google-analytics-data を実行する。")
+    client = BetaAnalyticsDataClient()
+
+    def run_report(dimensions, metrics, start, end, order=None, limit=None):
+        response = client.run_report(build_request(property_id, dimensions, metrics, start, end, order, limit))
+        rows = []
+        for row in response.rows:
+            item = {"names": [d.value for d in row.dimension_values]}
+            for name, value in zip(metrics, row.metric_values):
+                item[name] = float(value.value)
+            rows.append(item)
+        return rows
+
+    return run_report
+
+
+def build_request(property_id, dimensions, metrics, start, end, order=None, limit=None):
+    """API に送る依頼（RunReportRequest）を作る。送信はしない。"""
+    from google.analytics.data_v1beta import types as t
+
+    return t.RunReportRequest(
+        property=f"properties/{property_id}",
+        dimensions=[t.Dimension(name=d) for d in dimensions],
+        metrics=[t.Metric(name=m) for m in metrics],
+        date_ranges=[t.DateRange(start_date=start, end_date=end)],
+        order_bys=[t.OrderBy(metric=t.OrderBy.MetricOrderBy(metric_name=order), desc=True)] if order else [],
+        limit=limit or 0,   # 0 は「指定なし」（API の既定の行数）
+    )
+
+
+# =====================================================================
 # 7. 人が読むための出力
 # =====================================================================
 def to_markdown(res: dict) -> str:
@@ -668,6 +801,15 @@ def main(argv=None) -> int:
     k.add_argument("--compare2", nargs=2, required=True, metavar=("開始", "終了"))
     k.add_argument("--property", default="")
 
+    f = sub.add_parser("fetch-key", help="GA4 Data API から正解データ(JSON)を作る")
+    f.add_argument("--property", required=True, help="GA4 プロパティID（数字）")
+    f.add_argument("--main", nargs=2, required=True, metavar=("開始", "終了"), help="計測期間 例: 2026-11-01 2026-11-30")
+    f.add_argument("--compare1", nargs=2, required=True, metavar=("開始", "終了"), help="比較期間①")
+    f.add_argument("--compare2", nargs=2, required=True, metavar=("開始", "終了"), help="比較期間②")
+    f.add_argument("--out", required=True, help="書き出すファイル 例: key.json")
+    f.add_argument("--with-returning", action="store_true",
+                   help="リピーター数を『新規/リピーター』区分から入れる（画面の値との一致は未検証。付けなければ null）")
+
     c1 = sub.add_parser("check1", help="事前課題①の形式チェック")
     c2 = sub.add_parser("check2", help="事前課題②の数値照合と形式チェック")
     c2.add_argument("--key", required=True, help="正解データ(JSON)。無い場合は実行しない")
@@ -680,6 +822,14 @@ def main(argv=None) -> int:
     if args.cmd == "key-template":
         res = key_template(args.main, args.compare1, args.compare2, args.property)
         print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "fetch-key":
+        periods = {"main": args.main, "compare1": args.compare1, "compare2": args.compare2}
+        res = fetch_key(make_ga4_runner(args.property), periods, args.property, args.with_returning)
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=2)
+        print(f"{args.out} を書き出した。GA4 の画面の値と1回見比べてから使うこと。")
         return 0
 
     key = None

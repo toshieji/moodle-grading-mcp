@@ -1,7 +1,8 @@
 # 2027 ウェブ解析士 事前課題レポートの機械チェック（report_check.py）
 
 採点の前に人が実行するコマンド。提出ファイル（.xlsx）を読み、数えれば決まることだけを決める。
-MCP サーバ（server.py）は変更していない。このコマンドは Moodle にも AI にも GA4 にも接続しない。
+MCP サーバ（server.py）は変更していない。このコマンドは Moodle にも AI にも接続しない。
+GA4 に接続するのは正解データを作る `fetch-key` だけで、読み取り専用である。
 
 ## 役割の分け方
 
@@ -13,20 +14,47 @@ MCP サーバ（server.py）は変更していない。このコマンドは Moo
 
 ## 手順
 
+### 0. 初回だけ：GA4 を読めるようにする
+
+1. Google Cloud のプロジェクトで「Google Analytics Data API」を有効にする。
+2. サービスアカウントを作り、鍵(JSON)をダウンロードする。鍵はリポジトリに入れない。チャットにも貼らない。
+3. GA4 の管理画面で、そのサービスアカウントのメールアドレスをプロパティに「閲覧者」で追加する。
+4. 実行する端末で次を済ませる。
+
+```
+pip install google-analytics-data
+export GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
+```
+
 ### 1. 正解データを作る（試験期ごとに1回）
 
 ```
-python report_check.py key-template --main 2026-11-01 2026-11-30 \
-    --compare1 2026-10-01 2026-10-31 --compare2 2025-11-01 2025-11-30 > key.json
+python report_check.py fetch-key --property 334567257 \
+    --main 2026-11-01 2026-11-30 \
+    --compare1 2026-10-01 2026-10-31 --compare2 2025-11-01 2025-11-30 \
+    --out key.json
 ```
 
-出てきた `key.json` の null の所に、既存の GA4 ツールで取り出した値を入れる。
+GA4 Data API を13回呼び、全体サマリー（3期間）と表1〜5（計測期間）の値を `key.json` に書き出す。
+読み取りだけで、GA4 の設定は変えない。
 
-- 件数は整数、率は 0.456 か 45.6 のどちらでもよい、時間は秒。
-- 表1〜5 は計測期間の値。`rows` はひな形と同じ並び（TOP10。表5は全カテゴリ）で `name` と値を入れる。
-- 取り出せなかった値は null のままにする。null の値は照合せず、講師確認に回る。
-  **仮の数値を入れない。**
-- 各表の `_dimension` は GA4 Data API でのディメンション名（参考）。
+**最初の1回は、`key.json` の値を GA4 の画面と見比べる。** 合わない項目は `key.json` の値を null に書き換える
+（null の値は照合せず、講師確認に回る）。
+
+取り方の対応
+
+| ひな形の列 | API での取り方 |
+|---|---|
+| 総ユーザー数、新規ユーザー数、アクティブユーザー、セッション、イベント数、キーイベント、表示回数 | 同名の指標（`totalUsers` `newUsers` `activeUsers` `sessions` `eventCount` `keyEvents` `screenPageViews`） |
+| エンゲージメント率、セッションキーイベント率、アクティブユーザーあたりのビュー | `engagementRate` `sessionKeyEventRate` `screenPageViewsPerUser` |
+| アクティブユーザーあたりの平均エンゲージメント時間 | `userEngagementDuration` ÷ `activeUsers` |
+| セッションあたりの平均エンゲージメント時間 | `userEngagementDuration` ÷ `sessions` |
+| リピーター数 | 既定は null。`--with-returning` を付けると「新規/リピーター」区分（`newVsReturning`）が returning の総ユーザー数を入れる |
+| 各表の行 | 表1 `firstUserDefaultChannelGroup`、表2 `sessionDefaultChannelGroup`、表3 `unifiedPagePathScreen`、表4 `landingPagePlusQueryString`、表5 `deviceCategory` |
+| 合計行 | ディメンション無しで取り直す（行の足し上げだと同じ人を重ねて数えるため） |
+
+API を使えないときは、`key-template` で空のひな形を出し、手で値を入れてもよい（引数は `fetch-key` と同じ。`--out` は無く、標準出力に出る）。
+**仮の数値を入れない。**
 
 ### 2. 提出ファイルをチェックする
 
@@ -86,16 +114,12 @@ python report_check.py check2 提出②/*.xlsx --key key.json --out checks2/
 
 ## 確かめたこと・確かめていないこと
 
-確かめたこと（`python tests/test_report_check.py`、架空の数値を使用）
-
-- 正解どおりの提出が30点になる。不一致・未記入・行抜け・正解にない行・順位ちがいが1件ずつ引かれる。
-- 期間ちがい、表5 の不一致、null の正解が講師確認に回る。
-- 配布しているひな形①・②の実ファイルで、表・列・記入欄の位置を正しく見つける。
-
-確かめていないこと
-
-- 実際の GA4 の値との照合（正解データがまだ無い）。
-- 「リピーター数」と表5（探索レポート）が、GA4 Data API のどの指標と一致するか。
-  画面の値と API の値が合わない項目は、正解データを null にして講師確認に回す。
+- **`fetch-key` を実際の GA4 に対して動かした結果。** 開発環境に認証情報が無く、API への依頼の形と、
+  返ってきた値の組み立て（架空の値）までしか確かめていない。
+- API の値が GA4 の画面の値と一致するか。特に次の3つ。
+  - リピーター数（`--with-returning` の取り方）。
+  - 表4 のディメンション（画面の「ランディング ページ + クエリ文字列」に合わせて `landingPagePlusQueryString` にした）。
+  - 表5（探索レポート）。
+- 平均エンゲージメント時間を割り算で作った値が、画面の表示と ±1秒に収まるか。
 - 受講生が Google スプレッドシートから書き出した .xlsx での動作（ひな形は Excel 形式で確認）。
 - 採点プロンプトを実際の提出に使った結果。

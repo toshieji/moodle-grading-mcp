@@ -340,10 +340,69 @@ def test_key_template() -> None:
         check([rc.COL[rc.header_key(h)][0] for h in HEADERS[bid]] == metrics, f"{bid}: 列見出しと指標名の対応")
 
 
+# ---------------- fetch-key（GA4 には接続しない。架空の値を返す関数で確かめる） ----------------
+def fake_runner(calls: list):
+    """GA4 の代わりに架空の値を返す run_report。呼ばれ方を calls に記録する。"""
+    def run_report(dimensions, metrics, start, end, order=None, limit=None):
+        calls.append({"dimensions": dimensions, "metrics": metrics, "start": start, "end": end,
+                      "order": order, "limit": limit})
+        if "newVsReturning" in dimensions:
+            if len(dimensions) == 1:
+                return [{"names": ["new"], "totalUsers": 900.0}, {"names": ["returning"], "totalUsers": 300.0}]
+            return [{"names": ["Organic Search", "returning"], "totalUsers": 200.0},
+                    {"names": ["Organic Search", "new"], "totalUsers": 500.0},
+                    {"names": ["Direct", "returning"], "totalUsers": 100.0}]
+        base = {"totalUsers": 1200.0, "newUsers": 900.0, "activeUsers": 1150.0, "userEngagementDuration": 95450.0,
+                "eventCount": 15000.0, "keyEvents": 40.0, "sessions": 1500.0, "engagementRate": 0.456,
+                "sessionKeyEventRate": 0.021, "screenPageViews": 4000.0, "screenPageViewsPerUser": 3.478}
+        row = {m: base[m] for m in metrics}
+        if not dimensions:
+            return [dict(names=[], **row)]
+        return [dict(names=["A"], **row), dict(names=["B"], **row)]
+    return run_report
+
+
+def test_fetch_key() -> None:
+    print("fetch-key")
+    periods = {"main": ["2026-11-01", "2026-11-30"], "compare1": ["2026-10-01", "2026-10-31"],
+               "compare2": ["2025-11-01", "2025-11-30"]}
+    calls: list = []
+    key = rc.fetch_key(fake_runner(calls), periods, "TEST-ONLY")
+    check(key["summary"]["main"]["totalUsers"] == 1200 and isinstance(key["summary"]["main"]["totalUsers"], int), "件数は整数にする")
+    check(key["summary"]["main"]["avgEngagementTimePerActiveUser"] == 83.0, "平均エンゲージメント時間＝合計時間÷アクティブユーザー")
+    check(key["table2"]["total"]["avgEngagementTimePerSession"] == 63.6, "セッションあたり＝合計時間÷セッション")
+    check(key["summary"]["main"]["returningUsers"] is None, "リピーター数は指定が無ければ null")
+    check([r["name"] for r in key["table1"]["rows"]] == ["A", "B"], "表の行は API の並び順のまま")
+    check(all(list(key[b]["total"]) == rc.BLOCK_METRICS[b] for b in rc.BLOCK_METRICS if b != "summary"), "列はひな形と同じ並び")
+    t4 = [c for c in calls if c["dimensions"] == ["landingPagePlusQueryString"]][0]
+    check(t4["order"] == "sessions" and t4["limit"] == 10, "表4 はセッションの多い順に10行")
+    check({(c["start"], c["end"]) for c in calls if c["dimensions"]} == {("2026-11-01", "2026-11-30")}, "表は計測期間で取る")
+    check(len(calls) == 3 + 5 * 2, f"API の呼び出しは13回（実際 {len(calls)}）")
+
+    key2 = rc.fetch_key(fake_runner([]), periods, "TEST-ONLY", with_returning=True)
+    check(key2["summary"]["main"]["returningUsers"] == 300, "--with-returning：全体のリピーター数")
+    k3 = rc.fetch_key(lambda d, m, s, e, order=None, limit=None:
+                      [{"names": ["Organic Search"], **{x: 1.0 for x in m}}] if d and "newVsReturning" not in d
+                      else fake_runner([])(d, m, s, e, order, limit), periods, "TEST-ONLY", with_returning=True)
+    check(k3["table1"]["rows"][0]["returningUsers"] == 200, "--with-returning：チャネル別のリピーター数")
+
+    # 作った正解データで、そのまま照合できること（形が check2 と合っている）
+    res = rc.compare_data({"periods": {k: list(v) for k, v in periods.items()}, "blocks": {}}, key)
+    check(res["period_mismatch"] == [], "fetch-key の出力を check2 が読める")
+
+    try:
+        req = rc.build_request("123", ["deviceCategory"], ["activeUsers"], "2026-11-01", "2026-11-30", "activeUsers", 5)
+        check(req.property == "properties/123" and req.limit == 5 and req.order_bys[0].desc
+              and req.order_bys[0].metric.metric_name == "activeUsers", "API への依頼の形（送信はしない）")
+    except ImportError:
+        print("  skip google-analytics-data が無いので依頼の形の確認は飛ばす")
+
+
 if __name__ == "__main__":
     test_parsers()
     test_compare_value()
     test_key_template()
+    test_fetch_key()
     with tempfile.TemporaryDirectory() as tmp:
         test_report2_all_correct(tmp)
         test_report2_errors(tmp)

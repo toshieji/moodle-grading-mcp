@@ -77,7 +77,7 @@ A step-by-step Japanese manual for non-engineer operators (setup, day-to-day use
 
 `report_check.py` is a standalone command a human runs before grading. It compares the numbers in a submitted
 workbook against an answer-key JSON and counts characters / filled rows. It does not touch the MCP server,
-Moodle, an LLM or GA4. See [docs/WAC2027-REPORT-CHECK-ja.md](docs/WAC2027-REPORT-CHECK-ja.md) (Japanese).
+Moodle or an LLM; only `fetch-key` reads GA4 (Data API, read-only) to build the answer key. See [docs/WAC2027-REPORT-CHECK-ja.md](docs/WAC2027-REPORT-CHECK-ja.md) (Japanese).
 
 ## License
 MIT License (see `LICENSE`).
@@ -153,7 +153,8 @@ HTTP 公開: `MCP_TRANSPORT=streamable-http` + `MCP_BEARER_TOKENS=...`。OAuth �
 ## 2027 ウェブ解析士 事前課題の機械チェック（任意）
 
 `report_check.py` は採点の前に人が実行する独立コマンド。提出ブックの数値を正解データ(JSON)と照合し、
-文字数と記入件数を数える。MCP サーバ・Moodle・AI・GA4 には接続しない。
+文字数と記入件数を数える。MCP サーバ・Moodle・AI には接続しない。
+正解データを作る `fetch-key` だけが GA4（Data API・読み取り専用）に接続する。
 手順は [docs/WAC2027-REPORT-CHECK-ja.md](docs/WAC2027-REPORT-CHECK-ja.md)。
 
 ## ライセンス
