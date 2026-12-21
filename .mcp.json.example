@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "moodle-grading": {
+      "command": "/ABSOLUTE/PATH/TO/moodle-grading-mcp/.venv/bin/python",
+      "args": [
+        "/ABSOLUTE/PATH/TO/moodle-grading-mcp/server.py"
+      ]
+    }
+  }
+}
