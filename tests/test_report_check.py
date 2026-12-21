@@ -249,10 +249,36 @@ def test_report2_errors(tmp: str) -> None:
     by = {b["id"]: b for b in res["data"]["blocks"]}
     check(by["summary"]["score"] == 3, f"全体サマリー 5-2=3点（実際 {by['summary']['score']}）")
     check(by["table1"]["score"] == 4, f"表1 行抜け1件で4点（実際 {by['table1']['score']}）")
-    check(by["table5"]["score"] == 3, f"表5 正解にない行＋行抜けで3点（実際 {by['table5']['score']}）")
+    check(by["table5"]["score"] == 5 and by["table5"]["not_deducted"] == 2, "表5 の不一致は減点せず講師確認に回す")
+    check(any("表5" in m for m in res["needs_instructor_review"]), "表5 の不一致が講師確認に出る")
     check(by["table2"]["score"] == 5, "他の表は満点のまま")
     check(res["data"]["period_mismatch"][0]["period"] == "main", "期間ちがいを検出")
+    check(res["data"]["score"] is None and res["data"]["score_reference"] == 27, "期間ちがいなら点数は未確定（参考値だけ残す）")
     check(any("期間" in m for m in res["needs_instructor_review"]), "期間ちがいは講師確認に回る")
+    check("未確定" in rc.to_markdown(res), "Markdown に未確定と出る")
+
+
+def test_report2_rank(tmp: str) -> None:
+    print("report2: 順位")
+    import openpyxl
+
+    def swap_table1(key, name):
+        path = os.path.join(tmp, name)
+        build_report2(key, path)
+        wb = openpyxl.load_workbook(path)
+        ws = wb["①データ記入"]
+        a = [c for row in ws.iter_rows(min_col=2, max_col=2) for c in row if c.value == "Organic Search"][0].row
+        for col in range(2, 9):                         # 表1 の1位と2位を行ごと入れ替える
+            x, y = ws.cell(row=a, column=col), ws.cell(row=a + 1, column=col)
+            x.value, y.value = y.value, x.value
+        wb.save(path)
+        return {b["id"]: b for b in rc.check_report2(path, key)["data"]["blocks"]}["table1"]
+
+    b = swap_table1(fake_key(), "r2_rank.xlsx")
+    check(b["score"] == 4 and b["mismatches"][0]["what"] == "順位が違う", "順位の入れ替わりは1件")
+    tie = fake_key()
+    tie["table1"]["rows"][1]["totalUsers"] = 700        # 主指標が同数
+    check(swap_table1(tie, "r2_tie.xlsx")["score"] == 5, "同数なら順位が入れ替わっていても一致")
 
 
 def test_report2_blank_and_nullkey(tmp: str) -> None:
@@ -301,6 +327,7 @@ def test_report1(tmp: str) -> None:
     check(ch[4]["items_filled"] == 0 and ch[4]["category"] is None, "第4章：案内文のままは未記入")
     check(ch[4]["items_found"] == 9, "回答欄を9つ見つける")
     check(res["format_ok_chapters"] == 2, "形式条件を満たす章は 2")
+    check(res["category_missing_chapters"] == list(range(2, 11)), "立場が未選択の章を挙げる")
 
 
 def test_key_template() -> None:
@@ -320,6 +347,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         test_report2_all_correct(tmp)
         test_report2_errors(tmp)
+        test_report2_rank(tmp)
         test_report2_blank_and_nullkey(tmp)
         test_report1(tmp)
     print()

@@ -44,6 +44,9 @@ POINTS_PER_ANALYSIS = 10     # ② 解釈：1件10点（3件で30点）
 POINTS_PER_ROW = 4           # ② AI修正・追記：1件4点（各5件で20点）
 TIME_TOLERANCE_SEC = 1       # 時間は ±1秒まで一致とみなす
 RATE_DECIMALS = 1            # 率は％の小数第1位で比べる
+# 値の不一致を減点せず講師確認に回す表。表5は探索レポートが出所で、API の値とずれる
+# 可能性があるため。実データで確かめてから空にする（未記入・読み取れない値は減点する）。
+REVIEW_ONLY_BLOCKS = {"table5"}
 
 # ひな形に最初から入っている案内文。これと同じなら「未記入」とみなす。
 PLACEHOLDERS_1 = ("ここに回答を記入してください", "以下より選択してください")
@@ -275,6 +278,7 @@ def check_report1(path: str) -> dict:
             "chapter": n,
             "sheet_found": True,
             "category": None if is_blank(category, PLACEHOLDERS_1) else str(category).strip(),
+            "category_ok": not is_blank(category, PLACEHOLDERS_1),   # 立場の選択。未選択は講師確認
             "items_found": len(items),
             "items_filled": len(filled),
             "chars": chars,
@@ -288,6 +292,7 @@ def check_report1(path: str) -> dict:
         "chapters": chapters,
         "format_ok_chapters": ok,
         "max_score_by_format": ok,   # 形式条件だけで決まる点数の上限（1章1点）
+        "category_missing_chapters": [c["chapter"] for c in chapters if c.get("sheet_found") and not c.get("category_ok")],
         "note": "誤字脱字（条件③）はこのコマンドでは判定しない。",
     }
 
@@ -384,7 +389,8 @@ def compare_data(data: dict, key: dict) -> dict:
 
         # 正解の行を「名前→値」にしておく。順位ではなく名前で突き合わせる。
         exp_rows = {norm(r.get("name")): r for r in exp.get("rows", []) if norm(r.get("name"))}
-        seen = set()
+        exp_order = list(exp_rows)   # 正解での並び順（＝順位）
+        seen = []                    # 提出に出てきた順
         for row in sub["rows"]:
             role = _row_role(bid, row["name"])
             if role == "ignore":
@@ -401,7 +407,8 @@ def compare_data(data: dict, key: dict) -> dict:
                     continue
                 key_name = norm(row["name"])
                 expected_row, label = exp_rows.get(key_name), str(row["name"]).strip()
-                seen.add(key_name)
+                if expected_row is not None:
+                    seen.append(key_name)
                 if expected_row is None and exp.get("rows") is not None:
                     details.append({"what": "正解にない行", "name": label, "row": row["row"]})
                     counts["ng"] += 1
@@ -422,15 +429,32 @@ def compare_data(data: dict, key: dict) -> dict:
                 details.append({"what": "行が抜けている", "name": r.get("name")})
                 counts["ng"] += 1
 
+        # 順位：提出で隣り合う2行の並びが正解と逆なら1件。主指標（先頭の列）が同数なら入れ替わっていてもよい。
+        primary = BLOCK_METRICS[bid][0]
+        for first, second in zip(seen, seen[1:]):
+            tie = exp_rows[first].get(primary) == exp_rows[second].get(primary)
+            if exp_order.index(first) > exp_order.index(second) and not tie:
+                details.append({"what": "順位が違う", "name": f"{exp_rows[second].get('name')} と {exp_rows[first].get('name')}"})
+                counts["ng"] += 1
+
         errors = counts["ng"] + counts["blank"] + counts["unreadable"]
         checked = counts["ok"] + errors
+        review_only = bid in REVIEW_ONLY_BLOCKS
+        deduct = counts["blank"] + counts["unreadable"] if review_only else errors
         # 照合できた値が1つも無いブロックは採点できないので 0 点にせず「未判定」にする。
-        score = None if checked == 0 else max(0, POINTS_PER_BLOCK - errors)
+        score = None if checked == 0 else max(0, POINTS_PER_BLOCK - deduct)
         result["blocks"].append({"id": bid, "label": block["label"], "found": True, "score": score,
-                                 "errors": errors, "counts": counts, "mismatches": details})
+                                 "errors": errors, "review_only": review_only,
+                                 "not_deducted": counts["ng"] if review_only else 0,
+                                 "counts": counts, "mismatches": details})
     scored = [b["score"] for b in result["blocks"] if b["score"] is not None]
-    result["score"] = sum(scored)
     result["unjudged_blocks"] = [b["label"] for b in result["blocks"] if b["score"] is None]
+    total = sum(scored)
+    if result["period_mismatch"]:
+        # 期間が違えば数値は合わなくて当然なので、点数は確定させない。照合結果は参考として残す。
+        result["score"], result["score_reference"] = None, total
+    else:
+        result["score"] = total
     return result
 
 
@@ -535,7 +559,10 @@ def check_report2(path: str, key: dict) -> dict:
     needs_review = list(problems)
     if data:
         if data["period_mismatch"]:
-            needs_review.append("記入された期間が正解データの期間と違う（数値の照合結果は参考扱い）")
+            needs_review.append("記入された期間が正解データの期間と違う（データの点数は未確定。照合結果は参考）")
+        for b in data["blocks"]:
+            if b.get("not_deducted"):
+                needs_review.append(f"{b['label']}に不一致が{b['not_deducted']}件ある（減点していない）")
         if data["unjudged_blocks"]:
             needs_review.append("照合できなかった表がある：" + "、".join(data["unjudged_blocks"]))
         if any(b["counts"]["skip"] for b in data["blocks"]):
@@ -591,6 +618,8 @@ def to_markdown(res: dict) -> str:
             mark = "OK" if c["format_ok"] else "不足"
             lines.append(f"| 第{c['chapter']}章 | {c['items_filled']} | {c['chars']} | {mark} |")
         lines.append("")
+        if res["category_missing_chapters"]:
+            lines.append("【講師確認】選択カテゴリが未選択の章：" + "、".join(f"第{n}章" for n in res["category_missing_chapters"]))
         lines.append("誤字脱字は未判定。")
         return "\n".join(lines)
 
@@ -600,7 +629,8 @@ def to_markdown(res: dict) -> str:
     d = res["data"]
     if d:
         lines.append("")
-        lines.append(f"## データの正しさ：{d['score']} / {d['max_score']}")
+        shown = "未確定" if d["score"] is None else d["score"]
+        lines.append(f"## データの正しさ：{shown} / {d['max_score']}")
         lines.append("| 表 | 点 | 一致 | 不一致 | 未記入 | 読めない | 照合なし |")
         lines.append("|---|---|---|---|---|---|---|")
         for b in d["blocks"]:
